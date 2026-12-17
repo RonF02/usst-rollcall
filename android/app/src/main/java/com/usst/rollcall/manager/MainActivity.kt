@@ -471,6 +471,8 @@ fun AccountDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var radarLocations by remember { mutableStateOf<Map<String, RadarLocationInfo>>(emptyMap()) }
     var mapTarget by remember { mutableStateOf<MapTarget?>(null) }
+    var autoSaveMessage by remember { mutableStateOf<String?>(null) }
+    var autoSaveIsError by remember { mutableStateOf(false) }
 
     fun applyToForm(account: AccountSummary) {
         name = account.name
@@ -506,6 +508,41 @@ fun AccountDetailScreen(
         }
     }
 
+    fun locationsJsonOf(locations: Map<String, RadarLocationInfo>): JSONObject {
+        val obj = JSONObject()
+        locations.forEach { (key, loc) ->
+            obj.put(
+                key,
+                JSONObject()
+                    .put("latitude", loc.latitude)
+                    .put("longitude", loc.longitude)
+                    .put("accuracy", loc.accuracy),
+            )
+        }
+        return obj
+    }
+
+    fun autoSave(body: JSONObject, onFailure: (() -> Unit)? = null) {
+        autoSaveMessage = null
+        scope.launch {
+            try {
+                val updated = api.updateAccount(accountId, body)
+                live = updated.copy(events = live?.events ?: emptyList())
+                if (body.has("radar_locations")) {
+                    radarLocations = updated.sign.radarLocations
+                }
+                autoSaveIsError = false
+                autoSaveMessage = "已自动保存"
+            } catch (_: UnauthorizedException) {
+                onUnauthorized()
+            } catch (e: Exception) {
+                onFailure?.invoke()
+                autoSaveIsError = true
+                autoSaveMessage = e.message ?: "自动保存失败"
+            }
+        }
+    }
+
     fun save() {
         if (busy) return
         busy = true
@@ -515,31 +552,12 @@ fun AccountDetailScreen(
                 val body = JSONObject()
                     .put("name", name)
                     .put("username", username)
-                    .put("enabled", enabled)
-                    .put("sign_enabled", signEnabled)
-                    .put("number_enabled", numberEnabled)
-                    .put("radar_enabled", radarEnabled)
                 if (password.isNotBlank()) body.put("password", password)
-                body.put("latitude", latitude.trim().toDoubleOrNull() ?: JSONObject.NULL)
-                body.put("longitude", longitude.trim().toDoubleOrNull() ?: JSONObject.NULL)
-                accuracy.trim().toDoubleOrNull()?.let { body.put("accuracy", it) }
-                val locationsJson = JSONObject()
-                radarLocations.forEach { (key, loc) ->
-                    locationsJson.put(
-                        key,
-                        JSONObject()
-                            .put("latitude", loc.latitude)
-                            .put("longitude", loc.longitude)
-                            .put("accuracy", loc.accuracy),
-                    )
-                }
-                body.put("radar_locations", locationsJson)
                 val updated = api.updateAccount(accountId, body)
                 live = updated.copy(events = live?.events ?: emptyList())
-                radarLocations = updated.sign.radarLocations
                 password = ""
                 messageIsError = false
-                message = "已保存"
+                message = "基本信息已保存"
             } catch (_: UnauthorizedException) {
                 onUnauthorized()
             } catch (e: Exception) {
@@ -660,13 +678,30 @@ fun AccountDetailScreen(
             onBack = { mapTarget = null },
             onConfirm = { lat, lon ->
                 if (activeMapTarget.courseKey == null) {
+                    val previousLatitude = latitude
+                    val previousLongitude = longitude
                     latitude = String.format(Locale.US, "%.6f", lat)
                     longitude = String.format(Locale.US, "%.6f", lon)
+                    val accuracyValue = accuracy.trim().toDoubleOrNull() ?: 35.0
+                    autoSave(
+                        JSONObject()
+                            .put("latitude", lat)
+                            .put("longitude", lon)
+                            .put("accuracy", accuracyValue),
+                    ) {
+                        latitude = previousLatitude
+                        longitude = previousLongitude
+                    }
                 } else {
+                    val previousLocations = radarLocations
                     val accuracyValue = radarLocations[activeMapTarget.courseKey]?.accuracy ?: 35.0
-                    radarLocations = radarLocations + (
+                    val updatedLocations = radarLocations + (
                         activeMapTarget.courseKey to RadarLocationInfo(lat, lon, accuracyValue)
                         )
+                    radarLocations = updatedLocations
+                    autoSave(JSONObject().put("radar_locations", locationsJsonOf(updatedLocations))) {
+                        radarLocations = previousLocations
+                    }
                 }
                 mapTarget = null
             },
@@ -709,7 +744,7 @@ fun AccountDetailScreen(
             loadError?.let { Text("加载失败：$it", color = MaterialTheme.colorScheme.error) }
             live?.let { account ->
                 StatusSection(account)
-                Text("账号配置", style = MaterialTheme.typography.titleMedium)
+                Text("基本信息", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(name, { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(username, { username = it }, label = { Text("学号") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
@@ -721,10 +756,46 @@ fun AccountDetailScreen(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                SwitchRow("启用账号", enabled) { enabled = it }
-                SwitchRow("自动签到", signEnabled) { signEnabled = it }
-                SwitchRow("数字签到", numberEnabled) { numberEnabled = it }
-                SwitchRow("雷达签到", radarEnabled) { radarEnabled = it }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { save() }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("保存") }
+                    OutlinedButton(onClick = { doLogin() }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("立即登录") }
+                    OutlinedButton(onClick = { doSign() }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("立即签到") }
+                }
+                message?.let {
+                    Text(
+                        it,
+                        color = if (messageIsError) MaterialTheme.colorScheme.error else Color(0xFF1565C0),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text("签到配置", style = MaterialTheme.typography.titleMedium)
+                SwitchRow("启用账号", enabled) { checked ->
+                    val previous = enabled
+                    enabled = checked
+                    autoSave(JSONObject().put("enabled", checked)) { enabled = previous }
+                }
+                SwitchRow("自动签到", signEnabled) { checked ->
+                    val previous = signEnabled
+                    signEnabled = checked
+                    autoSave(JSONObject().put("sign_enabled", checked)) { signEnabled = previous }
+                }
+                SwitchRow("数字签到", numberEnabled) { checked ->
+                    val previous = numberEnabled
+                    numberEnabled = checked
+                    autoSave(JSONObject().put("number_enabled", checked)) { numberEnabled = previous }
+                }
+                SwitchRow("雷达签到", radarEnabled) { checked ->
+                    val previous = radarEnabled
+                    radarEnabled = checked
+                    autoSave(JSONObject().put("radar_enabled", checked)) { radarEnabled = previous }
+                }
+                autoSaveMessage?.let {
+                    Text(
+                        it,
+                        color = if (autoSaveIsError) MaterialTheme.colorScheme.error else Color(0xFF1565C0),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 Text("雷达签到位置", style = MaterialTheme.typography.titleMedium)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val defaultLat = latitude.trim().toDoubleOrNull()
@@ -780,18 +851,6 @@ fun AccountDetailScreen(
                             TextButton(onClick = { mapTarget = MapTarget(courseKey, courseTitle) }) { Text("地图选点") }
                         }
                     }
-                }
-                message?.let {
-                    Text(
-                        it,
-                        color = if (messageIsError) MaterialTheme.colorScheme.error else Color(0xFF1565C0),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { save() }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("保存") }
-                    OutlinedButton(onClick = { doLogin() }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("立即登录") }
-                    OutlinedButton(onClick = { doSign() }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("立即签到") }
                 }
                 TextButton(
                     onClick = { showDeleteConfirm = true },

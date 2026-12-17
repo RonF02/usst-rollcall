@@ -6,7 +6,7 @@
 
 ### Windows
 
-1. 下载 `usst-rollcall-server-v0.2.2-windows.zip` 并解压
+1. 下载 `usst-rollcall-server-v0.2.3-windows.zip` 并解压
 2. 双击 `usst-rollcall-server.exe`
 3. 黑色窗口里会显示管理员密码，**请立即保存**；保持窗口打开，关闭窗口即停止服务
 4. 如果 exe 无法启动（如被杀毒软件拦截），双击同目录的 `run.bat` 作为备选（需要本机已安装 Python 3.12+）
@@ -14,8 +14,8 @@
 ### Linux（树莓派 / VPS）
 
 ```bash
-tar -xzf usst-rollcall-server-v0.2.2-linux.tar.gz
-cd usst-rollcall-server-v0.2.2-linux
+tar -xzf usst-rollcall-server-v0.2.3-linux.tar.gz
+cd usst-rollcall-server-v0.2.3-linux
 ./run
 ```
 
@@ -31,7 +31,7 @@ journalctl --user -u usst-rollcall.service -n 50   # 查看日志
 ## 第二步：手机端安装 APK，填写 IP 和端口，填写管理员密码进入系统
 
 1. 手机和服务端先加入同一个 [Tailscale 虚拟网络](./TAILSCALE.md)（同一 Wi-Fi 下可跳过，改用服务端打印的局域网 IP）
-2. 安装 `usst-rollcall-manager-v0.2.2.apk`
+2. 安装 `usst-rollcall-manager-v0.2.3.apk`
 3. 打开 App，填写：
    - 服务器 IP / 地址：服务端窗口或 `tailscale ip -4` 显示的地址
    - 端口：`8787`
@@ -50,6 +50,7 @@ journalctl --user -u usst-rollcall.service -n 50   # 查看日志
 
 - 点账号卡片可查看实时签到状态、最近签到记录
 - 在详情页可修改账号信息、立即登录、立即签到、删除账号
+- 详情页中签到相关的开关（启用账号、自动签到、数字签到、雷达签到）和雷达签到位置的地图选点在选好后会自动保存，无需再点“保存”；只有名称、学号、新密码需要点“保存”
 - 雷达签到位置可在详情页用内置地图选点，按课程分别设置
 - 账号列表与详情页前台每 5 秒自动刷新，也支持下拉刷新
 
