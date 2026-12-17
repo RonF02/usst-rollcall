@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_DIR="$(cd "$(dirname "$0")" && pwd)"
+VENV_DIR="$APP_DIR/.venv"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+PORT="${USST_ROLLCALL_PORT:-8787}"
+CONFIG_DIR="${USST_ROLLCALL_CONFIG_DIR:-$HOME/.config/usst-rollcall}"
+UNIT_NAME="${USST_ROLLCALL_UNIT_NAME:-usst-rollcall.service}"
+
+say() { printf '%s\n' "$*"; }
+die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+
+command -v "$PYTHON_BIN" >/dev/null 2>&1 || die "未找到 python3，请先安装 Python 3.12 或更高版本"
+"$PYTHON_BIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' \
+  || die "需要 Python 3.12 或更高版本（当前：$("$PYTHON_BIN" --version 2>&1)）"
+
+detect_host() {
+  if [ -n "${USST_ROLLCALL_HOST:-}" ]; then printf '%s' "$USST_ROLLCALL_HOST"; return; fi
+  if command -v tailscale >/dev/null 2>&1; then
+    local ip
+    ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+    if [ -n "$ip" ]; then printf '%s' "$ip"; return; fi
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    local ip
+    ip="$(ip -4 addr show tailscale0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1 || true)"
+    if [ -n "$ip" ]; then printf '%s' "$ip"; return; fi
+  fi
+  printf '0.0.0.0'
+}
+HOST="$(detect_host)"
+
+if [ ! -x "$VENV_DIR/bin/python" ]; then
+  say "[1/5] 创建 Python 虚拟环境 ..."
+  "$PYTHON_BIN" -m venv "$VENV_DIR" \
+    || die "创建虚拟环境失败（Debian/Ubuntu 可先执行 sudo apt install python3-venv）"
+fi
+VPY="$VENV_DIR/bin/python"
+
+if ! "$VPY" -c "import fastapi, uvicorn, httpx, pydantic, yaml, rich, typer" >/dev/null 2>&1; then
+  say "[2/5] 安装运行依赖 ..."
+  if [ -d "$APP_DIR/wheels" ] && [ -n "$(ls -A "$APP_DIR/wheels" 2>/dev/null || true)" ]; then
+    if ! "$VPY" -m pip install --no-index --find-links "$APP_DIR/wheels" --quiet \
+      fastapi uvicorn httpx pydantic pydantic-settings pyyaml rich typer tzdata; then
+      say "离线依赖不匹配，尝试联网安装 ..."
+      "$VPY" -m pip install --quiet \
+        fastapi uvicorn httpx pydantic pydantic-settings pyyaml rich typer tzdata \
+        || die "依赖安装失败，请检查网络或 wheels 目录"
+    fi
+  else
+    "$VPY" -m pip install --quiet \
+      fastapi uvicorn httpx pydantic pydantic-settings pyyaml rich typer tzdata \
+      || die "依赖安装失败，请检查网络"
+  fi
+else
+  say "[2/5] 运行依赖已就绪"
+fi
+
+mkdir -p "$CONFIG_DIR/sessions"
+chmod 700 "$CONFIG_DIR" "$CONFIG_DIR/sessions" 2>/dev/null || true
+
+if [ ! -f "$CONFIG_DIR/config.yaml" ]; then
+  say "[3/5] 初始化配置文件：$CONFIG_DIR/config.yaml"
+  cat > "$CONFIG_DIR/config.yaml" <<'YAML'
+watch:
+  interval_seconds: 60.0
+  alert_cooldown_seconds: 1800.0
+  active_start: "07:30"
+  active_end: "20:30"
+  timezone: Asia/Shanghai
+accounts: []
+state_file: state.sqlite3
+YAML
+  chmod 600 "$CONFIG_DIR/config.yaml"
+else
+  say "[3/5] 使用已有配置文件：$CONFIG_DIR/config.yaml"
+fi
+
+AUTH_FILE="$CONFIG_DIR/server-auth.json"
+NEW_PASSWORD=""
+if [ ! -f "$AUTH_FILE" ]; then
+  NEW_PASSWORD="$("$VPY" -c "import secrets; a='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; print(''.join(secrets.choice(a) for _ in range(18)))")"
+  printf '%s\n' "$NEW_PASSWORD" | PYTHONPATH="$APP_DIR/src" "$VPY" -m usst_rollcall.server.cli set-password --stdin >/dev/null
+fi
+
+say "[4/5] 配置 systemd 用户服务：$UNIT_NAME"
+UNIT_DIR="$HOME/.config/systemd/user"
+mkdir -p "$UNIT_DIR"
+UNIT_PATH="$UNIT_DIR/$UNIT_NAME"
+cat > "$UNIT_PATH" <<UNIT
+[Unit]
+Description=USST Rollcall Server
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$APP_DIR
+Environment=PYTHONPATH=$APP_DIR/src
+Environment=USST_ROLLCALL_CONFIG_DIR=$CONFIG_DIR
+ExecStart="$VENV_DIR/bin/python" -m usst_rollcall.server.cli serve --host $HOST --port $PORT
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT
+
+if command -v loginctl >/dev/null 2>&1; then
+  loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+fi
+
+SYSTEMD_OK=1
+if command -v systemctl >/dev/null 2>&1; then
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  systemctl --user daemon-reload >/dev/null 2>&1 || SYSTEMD_OK=0
+  if [ "$SYSTEMD_OK" = "1" ]; then
+    systemctl --user enable "$UNIT_NAME" >/dev/null 2>&1 || true
+    systemctl --user restart "$UNIT_NAME" || SYSTEMD_OK=0
+  fi
+fi
+
+if [ "$SYSTEMD_OK" != "1" ]; then
+  say "警告：当前环境无法使用 systemd 用户服务，改为后台进程启动"
+  if [ -f "$APP_DIR/server.pid" ] && kill -0 "$(cat "$APP_DIR/server.pid")" 2>/dev/null; then
+    kill "$(cat "$APP_DIR/server.pid")" 2>/dev/null || true
+    sleep 1
+  fi
+  PYTHONPATH="$APP_DIR/src" USST_ROLLCALL_CONFIG_DIR="$CONFIG_DIR" nohup \
+    "$VPY" -m usst_rollcall.server.cli serve --host "$HOST" --port "$PORT" \
+    >> "$APP_DIR/server.log" 2>&1 &
+  echo $! > "$APP_DIR/server.pid"
+fi
+
+say "[5/5] 启动服务并检查健康状态 ..."
+CHECK_HOST="$HOST"
+if [ "$CHECK_HOST" = "0.0.0.0" ]; then CHECK_HOST="127.0.0.1"; fi
+READY=0
+for _ in $(seq 1 20); do
+  if "$VPY" -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://$CHECK_HOST:$PORT/api/health', timeout=1).status == 200 else 1)" >/dev/null 2>&1; then
+    READY=1
+    break
+  fi
+  sleep 0.5
+done
+
+echo
+echo "============================================================"
+if [ "$READY" = "1" ]; then
+  echo "服务已启动：http://$HOST:$PORT"
+else
+  echo "服务已启动但健康检查未通过，请查看日志：journalctl --user -u $UNIT_NAME -n 50 --no-pager"
+fi
+if [ -n "$NEW_PASSWORD" ]; then
+  echo "管理员密码（请立即保存）：$NEW_PASSWORD"
+else
+  echo "管理员密码：沿用已有口令（未重新生成；如需重置请删除 $AUTH_FILE 后重新运行 ./run）"
+fi
+echo "------------------------------------------------------------"
+echo "下一步："
+echo "1. 手机安装 APK"
+echo "2. 填写服务器 IP：${HOST}，端口：${PORT}，管理员密码：见上方"
+echo "3. 点击加号新建学生账号，记得保存"
+echo "============================================================"

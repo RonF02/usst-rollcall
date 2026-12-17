@@ -139,7 +139,9 @@ fun AppRoot(api: ApiClient) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(api: ApiClient, allowAutoLogin: Boolean = true, onLoggedIn: () -> Unit) {
-    var server by remember { mutableStateOf(api.serverUrl) }
+    val initialHostPort = remember { parseServerHostPort(api.serverUrl) }
+    var host by remember { mutableStateOf(initialHostPort.first) }
+    var port by remember { mutableStateOf(initialHostPort.second) }
     var password by remember { mutableStateOf(api.rememberedPassword ?: "") }
     var rememberPassword by remember { mutableStateOf(!api.rememberedPassword.isNullOrBlank()) }
     var autoLogin by remember { mutableStateOf(api.autoLogin) }
@@ -147,13 +149,19 @@ fun LoginScreen(api: ApiClient, allowAutoLogin: Boolean = true, onLoggedIn: () -
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    fun serverUrl(): String {
+        val cleanedHost = host.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
+        val cleanedPort = port.trim().ifBlank { "8787" }
+        return "http://$cleanedHost:$cleanedPort"
+    }
+
     fun submit(passwordValue: String = password) {
         if (loading) return
         loading = true
         message = null
         scope.launch {
             try {
-                api.login(server, passwordValue)
+                api.login(serverUrl(), passwordValue)
                 api.rememberedPassword = if (rememberPassword) passwordValue else null
                 api.autoLogin = rememberPassword && autoLogin
                 onLoggedIn()
@@ -181,13 +189,23 @@ fun LoginScreen(api: ApiClient, allowAutoLogin: Boolean = true, onLoggedIn: () -
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("管理员登录", style = MaterialTheme.typography.titleLarge)
-            OutlinedTextField(
-                value = server,
-                onValueChange = { server = it },
-                label = { Text("服务器地址") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { host = it },
+                    label = { Text("服务器 IP / 地址") },
+                    singleLine = true,
+                    modifier = Modifier.weight(2f),
+                )
+                OutlinedTextField(
+                    value = port,
+                    onValueChange = { port = it },
+                    label = { Text("端口") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
             OutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
@@ -1092,6 +1110,17 @@ fun MapPickerScreen(
                 }
             }
         }
+    }
+}
+
+fun parseServerHostPort(url: String): Pair<String, String> {
+    return try {
+        val uri = java.net.URI(url.trim())
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: "100.87.67.76"
+        val port = if (uri.port > 0) uri.port.toString() else "8787"
+        host to port
+    } catch (_: Exception) {
+        "100.87.67.76" to "8787"
     }
 }
 
