@@ -251,7 +251,7 @@ cd android
 
 使用说明：
 
-1. 手机与服务器需处于同一 Tailscale 网络，登录页默认服务器地址为 `http://100.87.67.76:8787`，可手动修改。
+1. 手机与服务器需处于同一 Tailscale 网络（配置见 [docs/TAILSCALE.md](./docs/TAILSCALE.md)），登录页默认服务器地址为 `http://100.87.67.76:8787`，可手动修改。
 2. 使用管理员口令登录；登录时可按需勾选“记住口令”和“自动登录”。
 3. 账号列表每 5 秒自动刷新，也可下拉刷新；点击账号卡片进入详情。
 4. 详情页的“雷达签到位置”支持“默认位置”和按课程分别通过地图选点；地图瓦片需要手机可访问互联网。
@@ -285,6 +285,8 @@ curl -b cookies.txt -X POST http://100.87.67.76:8787/api/accounts/main/login
 
 ## 开发与文档
 
+- [docs/TUTORIAL.md](./docs/TUTORIAL.md)：懒人版三步上手教程（Windows 双击 exe / Linux `./run` + 手机端）
+- [docs/TAILSCALE.md](./docs/TAILSCALE.md)：虚拟组网（Tailscale）配置教程
 - [GLOSSARY.md](./GLOSSARY.md)：领域术语约定（管理员、学生账号、签到任务、课程雷达位置等）
 - [docs/adr/](./docs/adr)：架构决策记录（服务端唯一运行时、原生 APK、认证方式、数据兼容与地图选点）
 - Android 地图页面使用随 APK 打包的 Leaflet 1.9.4（BSD-2-Clause），瓦片来自高德地图；页面内置 WGS-84 ↔ GCJ-02 转换，保存坐标统一为 WGS-84
