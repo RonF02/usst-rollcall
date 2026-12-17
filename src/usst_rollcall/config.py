@@ -90,6 +90,7 @@ class SignConfig(BaseModel):
     notify_result: bool = True
     device_id: str | None = None
     radar_location: RadarLocationConfig = Field(default_factory=RadarLocationConfig)
+    course_radar_locations: dict[str, RadarLocationConfig] = Field(default_factory=dict)
 
 
 class BarkConfig(BaseModel):
@@ -179,7 +180,7 @@ def _normalize_config_data(raw_data: Any) -> dict[str, Any]:
     default_sign = data.pop("sign", None)
 
     raw_accounts = data.get("accounts")
-    accounts = raw_accounts if isinstance(raw_accounts, list) and raw_accounts else [{}]
+    accounts = raw_accounts if isinstance(raw_accounts, list) else [{}]
     normalized_accounts: list[dict[str, Any]] = []
     for raw_account in accounts:
         account = deepcopy(raw_account) if isinstance(raw_account, dict) else {}

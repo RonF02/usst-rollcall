@@ -44,8 +44,22 @@ def resolve_device_id(config: SignConfig) -> str:
     return config.device_id or uuid.uuid4().hex
 
 
-def build_radar_payload(config: SignConfig) -> dict[str, Any]:
-    location = config.radar_location
+def resolve_radar_location(config: SignConfig, rollcall: Rollcall | None = None):
+    if rollcall is not None:
+        candidates: list[str] = []
+        if rollcall.course_id is not None:
+            candidates.append(str(rollcall.course_id))
+        if rollcall.course_title:
+            candidates.append(rollcall.course_title)
+        for key in candidates:
+            location = config.course_radar_locations.get(key)
+            if location is not None and location.latitude is not None and location.longitude is not None:
+                return location
+    return config.radar_location
+
+
+def build_radar_payload(config: SignConfig, location=None) -> dict[str, Any]:
+    location = location or config.radar_location
     return {
         "accuracy": location.accuracy,
         "altitude": location.altitude,
@@ -83,7 +97,7 @@ def attempt_sign(client: TronClassClient, rollcall: Rollcall, config: SignConfig
         if rollcall.is_number:
             return attempt_number_sign(client, rollcall_id, config)
         if rollcall.is_radar:
-            return attempt_radar_sign(client, rollcall_id, config)
+            return attempt_radar_sign(client, rollcall_id, config, rollcall)
     except TronClassError:
         raise
     except Exception as exc:
@@ -135,7 +149,12 @@ def attempt_number_sign(client: TronClassClient, rollcall_id: str, config: SignC
     )
 
 
-def attempt_radar_sign(client: TronClassClient, rollcall_id: str, config: SignConfig) -> SignResult:
+def attempt_radar_sign(
+    client: TronClassClient,
+    rollcall_id: str,
+    config: SignConfig,
+    rollcall: Rollcall | None = None,
+) -> SignResult:
     if not config.radar_enabled:
         return SignResult(
             attempted=False,
@@ -144,7 +163,8 @@ def attempt_radar_sign(client: TronClassClient, rollcall_id: str, config: SignCo
             message="radar sign is disabled",
             rollcall_id=rollcall_id,
         )
-    if config.radar_location.latitude is None or config.radar_location.longitude is None:
+    location = resolve_radar_location(config, rollcall)
+    if location.latitude is None or location.longitude is None:
         return SignResult(
             attempted=False,
             success=False,
@@ -152,7 +172,7 @@ def attempt_radar_sign(client: TronClassClient, rollcall_id: str, config: SignCo
             message="radar latitude/longitude are not configured",
             rollcall_id=rollcall_id,
         )
-    raw = client.answer_radar_rollcall(rollcall_id, build_radar_payload(config))
+    raw = client.answer_radar_rollcall(rollcall_id, build_radar_payload(config, location))
     return SignResult(
         attempted=True,
         success=True,

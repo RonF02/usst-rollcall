@@ -14,6 +14,7 @@ class Rollcall(BaseModel):
 
     rollcall_id: str | int | None = None
     id: str | int | None = None
+    course_id: str | int | None = None
     course_title: str | None = None
     title: str | None = None
     created_by_name: str | None = None
